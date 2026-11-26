@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""
+Manual / local integration path for Wellfound Apify ingestion.
+
+Requires APIFY_API_TOKEN. Does NOT run during pytest.
+
+Usage (from backend/):
+
+  python scripts/run_wellfound_ingestion.py
+  python scripts/run_wellfound_ingestion.py --keyword "software engineer" --location "san-francisco" --max-items 40
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.config import get_settings  # noqa: E402
+from app.sources.base import FetchParams  # noqa: E402
+from app.sources.wellfound import WellfoundJobSource  # noqa: E402
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run Wellfound Apify scraper once")
+    parser.add_argument("--keyword", default="software engineer")
+    parser.add_argument("--location", default="san-francisco")
+    parser.add_argument("--max-items", dest="max_items", type=int, default=40)
+    parser.add_argument("--remote-only", dest="remote_only", action="store_true")
+    parser.add_argument("--dump-raw", action="store_true")
+    return parser.parse_args()
+
+
+async def main() -> int:
+    args = parse_args()
+    get_settings.cache_clear()
+    settings = get_settings()
+    if not settings.apify_api_token:
+        print("ERROR: APIFY_API_TOKEN is not set.", file=sys.stderr)
+        return 1
+
+    extras: dict = {}
+    if args.remote_only:
+        extras["remoteOnly"] = True
+
+    params = FetchParams(
+        query=args.keyword,
+        location=args.location,
+        limit=args.max_items,
+        extra=extras,
+    )
+
+    source = WellfoundJobSource(settings=settings)
+    print(
+        f"Running Wellfound actor {settings.apify_wellfound_actor_id} "
+        f"(timeout={settings.apify_timeout_seconds}s)..."
+    )
+    jobs = await source.fetch(params)
+    print(f"Normalized {len(jobs)} jobs\n")
+
+    for job in jobs:
+        summary = {
+            "source_job_id": job.source_job_id,
+            "title": job.title,
+            "company": job.company,
+            "location": job.location,
+            "job_url": job.job_url,
+            "employment_type": job.employment_type,
+            "work_arrangement": job.work_arrangement,
+            "salary": job.salary,
+            "posted_at": job.posted_at.isoformat() if job.posted_at else None,
+        }
+        print(json.dumps(summary, indent=2, default=str))
+        if args.dump_raw and isinstance(job.raw_data, dict):
+            print("raw_data keys:", sorted(job.raw_data.keys()))
+        print("---")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))
